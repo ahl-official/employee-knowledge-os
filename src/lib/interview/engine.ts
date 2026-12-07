@@ -162,6 +162,7 @@ function buildContext(params: {
   memorySheet?: string;
   otherTasks?: string;
   uncoveredKeys?: (keyof Coverage)[];
+  scopePrompt?: string;
 }): string {
   const {
     profile,
@@ -173,6 +174,7 @@ function buildContext(params: {
     memorySheet,
     otherTasks,
     uncoveredKeys,
+    scopePrompt,
   } = params;
 
   const coverageLine = currentTask
@@ -202,6 +204,9 @@ function buildContext(params: {
       : "all dimensions still open";
 
   return [
+    scopePrompt?.trim()
+      ? `INTERVIEW SCOPE (mandatory — stay inside this lane):\n${scopePrompt.trim()}`
+      : "",
     `EMPLOYEE PROFILE:\n${profile || "(not yet captured)"}`,
     `CURRENT TASK: ${currentTask ? currentTask.name : "(none — still capturing profile/task list)"}`,
     otherTasks?.trim() ? `OTHER TASKS (do not probe these now):\n${otherTasks}` : "",
@@ -284,11 +289,13 @@ export async function runInterviewTurn(params: {
   memorySheet?: string;
   otherTasks?: string;
   coveredKeys?: (keyof Coverage)[];
+  scopePrompt?: string;
 }): Promise<TurnResult> {
   const coveredKeys = params.coveredKeys ?? [];
   const uncoveredKeys = COVERAGE_KEYS.filter((k) => !coveredKeys.includes(k));
   const contextMsg = buildContext({ ...params, uncoveredKeys });
-  const system = `${INTERVIEWER_SYSTEM_PROMPT}\n\n${buildOutputContract()}`;
+  const scopeBlock = params.scopePrompt?.trim() ? `\n\n${params.scopePrompt.trim()}` : "";
+  const system = `${INTERVIEWER_SYSTEM_PROMPT}${scopeBlock}\n\n${buildOutputContract()}`;
 
   try {
     let raw = await callOpenRouter([

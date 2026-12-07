@@ -11,6 +11,13 @@ import {
 } from "@/lib/types";
 import { PROFILE_QUESTIONS } from "@/lib/interview/prompt";
 import { isIncidentalFollowUp, runInterviewTurn } from "@/lib/interview/engine";
+import {
+  isParthInterview,
+  isAppointmentTaskName,
+  PARTH_SCOPE_PROMPT,
+  PARTH_TASK_QUESTION,
+  PARTH_WELCOME_QUESTION,
+} from "@/lib/interview/scope";
 
 type DB = ReturnType<typeof getServiceClient>;
 
@@ -85,7 +92,9 @@ export async function getOrCreateSession(
     const roleText = employee.designation ? ` as ${employee.designation}` : "";
     if (!employee.reporting_manager) {
       startingStep = 3;
-      firstQuestion = `Welcome, ${employee.full_name}! I'm here to document your day-to-day workflows and role know-how${roleText}. Who is your reporting manager?`;
+      firstQuestion = isParthInterview(employee)
+        ? PARTH_WELCOME_QUESTION(employee.full_name)
+        : `Welcome, ${employee.full_name}! I'm here to document your day-to-day workflows and role know-how${roleText}. Who is your reporting manager?`;
     } else if (!employee.experience) {
       startingStep = 4;
       firstQuestion = `Welcome, ${employee.full_name}! How many years of experience do you have in this role${roleText}?`;
@@ -299,7 +308,15 @@ export async function processAnswer(token: string, answer: string): Promise<Turn
     await db.from("employees").update({ [field]: sanitizedVal }).eq("id", employee.id);
 
     const nextStep = session.profile_step + 1;
-    const nextQuestion = PROFILE_QUESTIONS[nextStep];
+    let nextQuestion = PROFILE_QUESTIONS[nextStep];
+    if (isParthInterview(employee)) {
+      if (nextStep === 5) {
+        nextQuestion =
+          "In one or two lines, how do you handle salon appointments and technician assignment in Zenoti?";
+      } else if (nextStep === 6) {
+        nextQuestion = PARTH_TASK_QUESTION;
+      }
+    }
     await addMessage(db, employee.id, session.id, "assistant", nextQuestion, null);
     await db
       .from("sessions")
@@ -337,6 +354,7 @@ export async function processAnswer(token: string, answer: string): Promise<Turn
     memorySheet: memory.memorySheet,
     otherTasks: memory.otherTasks,
     coveredKeys: memory.coveredKeys,
+    scopePrompt: isParthInterview(freshEmployee) ? PARTH_SCOPE_PROMPT : undefined,
   });
 
   let nextTaskId = session.current_task_id;
@@ -441,6 +459,7 @@ export async function processDocument(token: string, payload: UploadPayload): Pr
     memorySheet: memory.memorySheet,
     otherTasks: memory.otherTasks,
     coveredKeys: memory.coveredKeys,
+    scopePrompt: isParthInterview(employee) ? PARTH_SCOPE_PROMPT : undefined,
   });
 
   let nextTaskId = session.current_task_id;
@@ -504,6 +523,7 @@ async function applyAnalysis(
     const have = new Set(((existingTasks as { name: string }[]) ?? []).map((t) => t.name.toLowerCase()));
     const toInsert = analysis.new_tasks
       .filter((t) => t.name && !have.has(t.name.toLowerCase()))
+      .filter((t) => !isParthInterview(employee) || isAppointmentTaskName(t.name))
       .map((t) => ({
         employee_id: employee.id,
         name: t.name,
