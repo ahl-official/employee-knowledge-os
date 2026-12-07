@@ -15,6 +15,7 @@ import {
   isParthInterview,
   isAppointmentTaskName,
   PARTH_SCOPE_PROMPT,
+  PARTH_SEED_TASKS,
   PARTH_TASK_QUESTION,
   PARTH_WELCOME_QUESTION,
 } from "@/lib/interview/scope";
@@ -172,6 +173,45 @@ export async function getTask(db: DB, taskId: string | null): Promise<Task | nul
   if (!taskId) return null;
   const { data } = await db.from("tasks").select("*").eq("id", taskId).maybeSingle();
   return (data as Task) ?? null;
+}
+
+/** Create Parth's appointment tasks if none exist yet. Does not delete existing rows. */
+async function ensureParthTasks(
+  db: DB,
+  employeeId: string
+): Promise<string | null> {
+  const { data: existing } = await db
+    .from("tasks")
+    .select("id, status")
+    .eq("employee_id", employeeId)
+    .order("created_at", { ascending: true });
+  const list = (existing as { id: string; status: string }[]) ?? [];
+  if (list.length) {
+    const active = list.find((t) => t.status === "active") ?? list.find((t) => t.status === "pending");
+    if (active?.status === "pending") {
+      await db.from("tasks").update({ status: "active" }).eq("id", active.id);
+    }
+    if (active) {
+      await db.from("employees").update({ current_task_id: active.id }).eq("id", employeeId);
+      return active.id;
+    }
+    return null;
+  }
+
+  const rows = PARTH_SEED_TASKS.map((t, i) => ({
+    employee_id: employeeId,
+    name: t.name,
+    frequency: t.frequency,
+    priority: t.priority,
+    status: i === 0 ? "active" : "pending",
+    coverage: emptyCoverage(),
+  }));
+  const { data: inserted } = await db.from("tasks").insert(rows).select("id");
+  const firstId = ((inserted as { id: string }[]) ?? [])[0]?.id ?? null;
+  if (firstId) {
+    await db.from("employees").update({ current_task_id: firstId }).eq("id", employeeId);
+  }
+  return firstId;
 }
 
 const CAPTURED_THRESHOLD = 40;
@@ -338,7 +378,14 @@ export async function processAnswer(token: string, answer: string): Promise<Turn
 
   // 3) Deep-dive phase (step 6 = task-list answer, then step 7+ = per-task probing).
   const freshEmployee = (await getEmployeeByToken(token))!;
-  const currentTask = await getTask(db, session.current_task_id);
+  let currentTaskId = session.current_task_id;
+  if (isParthInterview(freshEmployee) && !currentTaskId) {
+    currentTaskId = await ensureParthTasks(db, freshEmployee.id);
+    if (currentTaskId) {
+      await db.from("sessions").update({ current_task_id: currentTaskId }).eq("id", session.id);
+    }
+  }
+  const currentTask = await getTask(db, currentTaskId);
   const recentMessages = await getRecentMessages(employee.id, 6);
   const openBranches = await getOpenBranches(db, employee.id);
   const documents = await getUploadsText(db, employee.id);
@@ -357,7 +404,7 @@ export async function processAnswer(token: string, answer: string): Promise<Turn
     scopePrompt: isParthInterview(freshEmployee) ? PARTH_SCOPE_PROMPT : undefined,
   });
 
-  let nextTaskId = session.current_task_id;
+  let nextTaskId = currentTaskId;
   if (result.analysis) {
     nextTaskId = await applyAnalysis(db, freshEmployee, session, currentTask, result.analysis, userMsgId);
   }
@@ -438,7 +485,14 @@ export async function processDocument(token: string, payload: UploadPayload): Pr
     .update({ status: "in_progress", last_activity: new Date().toISOString() })
     .eq("id", employee.id);
 
-  const currentTask = await getTask(db, session.current_task_id);
+  let uploadTaskId = session.current_task_id;
+  if (isParthInterview(employee) && !uploadTaskId) {
+    uploadTaskId = await ensureParthTasks(db, employee.id);
+    if (uploadTaskId) {
+      await db.from("sessions").update({ current_task_id: uploadTaskId }).eq("id", session.id);
+    }
+  }
+  const currentTask = await getTask(db, uploadTaskId);
   const recentMessages = await getRecentMessages(employee.id, 6);
   const openBranches = await getOpenBranches(db, employee.id);
   const documents = await getUploadsText(db, employee.id);
@@ -462,7 +516,7 @@ export async function processDocument(token: string, payload: UploadPayload): Pr
     scopePrompt: isParthInterview(employee) ? PARTH_SCOPE_PROMPT : undefined,
   });
 
-  let nextTaskId = session.current_task_id;
+  let nextTaskId = uploadTaskId;
   if (result.analysis) {
     nextTaskId = await applyAnalysis(db, employee, session, currentTask, result.analysis, userMsgId);
   }

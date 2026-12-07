@@ -33,6 +33,30 @@ Do not ask him to list his whole job. new_tasks may only be appointment / Zenoti
 export const PARTH_TASK_QUESTION =
   "How do you take a salon appointment in Zenoti and decide which technician gets it?";
 
+/** Used when the AI call fails so we never repeat "tell me more". */
+export const PARTH_PROBE_QUESTIONS = [
+  "In Zenoti, what do you tap first when a new booking comes in?",
+  "How do you check if the client's preferred technician is free?",
+  "If that technician is busy, how do you pick the next one?",
+  "How do you decide the room — VIP, Korean, Regen, or another?",
+  "Give one real example: client name, time, technician, and why them.",
+  "When do you call a technician in early or ask a client to come later?",
+  "How do you handle a client who will only work with one technician?",
+  "What do you do when Zenoti shows a slot booked but the floor can still take someone?",
+];
+
+export const PARTH_SEED_TASKS = [
+  { name: "Assign preferred vs any technician", frequency: "daily", priority: "high" },
+  { name: "Assign rooms in Zenoti", frequency: "daily", priority: "high" },
+  { name: "Reshuffle slots and shift buffers", frequency: "daily", priority: "high" },
+];
+
+export function nextUnusedQuestion(candidates: string[], recent: string[]): string {
+  const asked = recent.map((q) => q.trim().toLowerCase());
+  const fresh = candidates.find((q) => !asked.includes(q.trim().toLowerCase()));
+  return fresh ?? candidates[candidates.length - 1];
+}
+
 export const PARTH_WELCOME_QUESTION = (name: string) =>
   `Welcome, ${name}! This session is only about how you run salon appointments in Zenoti and assign technicians — not the rest of your job. Who is your reporting manager?`;
 

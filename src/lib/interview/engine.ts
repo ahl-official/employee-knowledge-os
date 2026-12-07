@@ -5,6 +5,7 @@ import {
   buildOutputContract,
   FALLBACK_QUESTIONS,
 } from "@/lib/interview/prompt";
+import { nextUnusedQuestion, PARTH_PROBE_QUESTIONS } from "@/lib/interview/scope";
 
 interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -14,7 +15,7 @@ interface ChatMessage {
 /** Low-level OpenRouter chat completion call. Returns raw assistant text. */
 async function callOpenRouter(messages: ChatMessage[]): Promise<string> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     const res = await fetch(config.openrouter.baseUrl, {
@@ -226,13 +227,25 @@ function buildContext(params: {
 /** Pick a deterministic fallback question from the least-covered uncovered dimension. */
 export function fallbackQuestion(
   currentTask: Task | null,
-  coveredKeys: (keyof Coverage)[] = []
+  coveredKeys: (keyof Coverage)[] = [],
+  recentQuestions: string[] = [],
+  scoped?: boolean
 ): string {
+  if (scoped) {
+    return nextUnusedQuestion(PARTH_PROBE_QUESTIONS, recentQuestions);
+  }
   const covered = new Set(coveredKeys);
   if (!currentTask) {
-    return covered.has("steps")
+    const generic = covered.has("steps")
       ? "What usually goes wrong, and how do you handle it?"
       : "Could you tell me a bit more about that — walk me through it step by step?";
+    if (recentQuestions.some((q) => questionsTooSimilar(q, generic))) {
+      return nextUnusedQuestion(
+        Object.values(FALLBACK_QUESTIONS),
+        recentQuestions
+      );
+    }
+    return generic;
   }
   let lowestKey: keyof Coverage = "exceptions";
   let lowest = 101;
@@ -244,17 +257,22 @@ export function fallbackQuestion(
       lowestKey = k;
     }
   }
-  if (lowest === 101) {
-    return "Is there anything a new joiner would get stuck on that we have not covered?";
+  const pick =
+    lowest === 101
+      ? "Is there anything a new joiner would get stuck on that we have not covered?"
+      : FALLBACK_QUESTIONS[lowestKey] ?? FALLBACK_QUESTIONS.exceptions;
+  if (recentQuestions.some((q) => questionsTooSimilar(q, pick))) {
+    return nextUnusedQuestion(Object.values(FALLBACK_QUESTIONS), recentQuestions);
   }
-  return FALLBACK_QUESTIONS[lowestKey] ?? FALLBACK_QUESTIONS.exceptions;
+  return pick;
 }
 
 function chooseQuestion(
   proposed: string,
   recentMessages: Message[],
   currentTask: Task | null,
-  coveredKeys: (keyof Coverage)[]
+  coveredKeys: (keyof Coverage)[],
+  scoped?: boolean
 ): string {
   const trimmed = proposed.trim();
   const recentQs = recentMessages
@@ -264,7 +282,7 @@ function chooseQuestion(
     !trimmed ||
     isIncidentalFollowUp(trimmed) ||
     recentQs.some((q) => questionsTooSimilar(trimmed, q));
-  if (repeat) return fallbackQuestion(currentTask, coveredKeys);
+  if (repeat) return fallbackQuestion(currentTask, coveredKeys, recentQs, scoped);
   return trimmed;
 }
 
@@ -296,6 +314,10 @@ export async function runInterviewTurn(params: {
   const contextMsg = buildContext({ ...params, uncoveredKeys });
   const scopeBlock = params.scopePrompt?.trim() ? `\n\n${params.scopePrompt.trim()}` : "";
   const system = `${INTERVIEWER_SYSTEM_PROMPT}${scopeBlock}\n\n${buildOutputContract()}`;
+  const scoped = Boolean(params.scopePrompt);
+  const recentQs = params.recentMessages
+    .filter((m) => m.role === "assistant")
+    .map((m) => m.content);
 
   try {
     let raw = await callOpenRouter([
@@ -322,7 +344,12 @@ export async function runInterviewTurn(params: {
     if (!analysis) {
       return {
         analysis: null,
-        nextQuestion: fallbackQuestion(params.currentTask, coveredKeys),
+        nextQuestion: fallbackQuestion(
+          params.currentTask,
+          coveredKeys,
+          recentQs,
+          scoped
+        ),
         usedFallback: true,
         error: "invalid_json",
       };
@@ -332,13 +359,19 @@ export async function runInterviewTurn(params: {
       analysis.recommended_next_question,
       params.recentMessages,
       params.currentTask,
-      coveredKeys
+      coveredKeys,
+      scoped
     );
     return { analysis, nextQuestion, usedFallback: false };
   } catch (err) {
     return {
       analysis: null,
-      nextQuestion: fallbackQuestion(params.currentTask, coveredKeys),
+      nextQuestion: fallbackQuestion(
+        params.currentTask,
+        coveredKeys,
+        recentQs,
+        scoped
+      ),
       usedFallback: true,
       error: err instanceof Error ? err.message : "ai_error",
     };
